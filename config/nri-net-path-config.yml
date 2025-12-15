@@ -15,7 +15,7 @@ integrations:
 
       ## Maximum number of hops to trace per target (default: 30)
       MAX_HOPS: 30
-      
+
       ## Number of probes per hop for calculating metrics (default: 3)
       RETRIES: 3
 
@@ -31,6 +31,6 @@ integrations:
 
       ## Number of consecutive non-responses (*) before aborting a trace (default: 8)
       MAX_UNREPLY: 8
-      
+
       ## Enable geolocation lookups for hop IPs (default: true)
       GEOIP_ENABLE: true

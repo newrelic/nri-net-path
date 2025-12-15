@@ -16,7 +16,7 @@ import (
 
 const (
 	IntegrationName    = "com.newrelic.labs.net-path"
-	IntegrationVersion = "0.1.0"
+	IntegrationVersion = "0.1.1"
 	EntityType         = "network-path"
 )
 

@@ -405,14 +405,14 @@ Once configured, the New Relic Infrastructure agent will automatically run the i
 ```sql
 -- Network reachability dashboard
 SELECT latest(reachable), latest(traceCompleted)
-FROM InfrastructureEvent 
+FROM InfrastructureEvent
 WHERE summary = 'NetworkPathSample'
-FACET targetName 
+FACET targetName
 SINCE 1 hour ago
 
 -- Latency trends over time
-SELECT average(avgLatencyMs) 
-FROM InfrastructureEvent 
+SELECT average(avgLatencyMs)
+FROM InfrastructureEvent
 WHERE summary = 'NetworkPathSample'
 AND targetName = 'Google DNS'
 TIMESERIES 5 minutes
@@ -470,7 +470,7 @@ SINCE 1 day ago
 SELECT count(*)
 FROM InfrastructureEvent
 WHERE summary = 'NetworkPathSample'
-AND reachable = 0 
+AND reachable = 0
 AND traceCompleted = 1
 FACET targetName
 SINCE 1 hour ago
@@ -501,7 +501,7 @@ FACET targetName, error
 SINCE 1 hour ago
 
 -- Compare latency across all targets
-SELECT average(avgLatencyMs) as 'Avg Latency', 
+SELECT average(avgLatencyMs) as 'Avg Latency',
        percentile(avgLatencyMs, 95) as 'P95 Latency'
 FROM InfrastructureEvent
 WHERE summary = 'NetworkPathSample'
