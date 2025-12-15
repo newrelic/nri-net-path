@@ -18,9 +18,6 @@ linux-arm:
 linux-intel:
 	GOOS=linux GOARCH=amd64 go build -o $(BIN)/linux-amd64/$(OUT) $(MAIN)
 
-windows:
-	GOOS=windows GOARCH=amd64 go build -o $(BIN)/windows-amd64/$(OUT).exe $(MAIN)
-
 clean:
 	rm -rf $(BIN)
 
