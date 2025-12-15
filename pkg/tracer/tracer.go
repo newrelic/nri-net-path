@@ -100,7 +100,6 @@ type TraceResult struct {
 type Tracer struct {
 	config  *config.Config
 	srcAddr string
-	mu      sync.RWMutex
 }
 
 // New creates a new Tracer instance.
