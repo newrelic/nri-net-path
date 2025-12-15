@@ -1,0 +1,36 @@
+## New Relic Integration Config for Network Path Monitoring via mtr
+#
+## This integration collects traceroute/ping metrics for network path analysis using go-mtr
+## For more information, see: https://github.com/smuzoey/go-mtr
+#
+## IMPORTANT: This integration requires raw socket access to function, which require elevated permissions.
+## See the README's Deployment section for more information
+
+integrations:
+  - name: nri-net-path
+    interval: 60s
+    env:
+      ## File containing targets to trace
+      TARGETS_FILE: /etc/newrelic-infra/integrations.d/targets.yml
+
+      ## Maximum number of hops to trace per target (default: 30)
+      MAX_HOPS: 30
+      
+      ## Number of probes per hop for calculating metrics (default: 3)
+      RETRIES: 3
+
+      ## Timeout for individual probe responses (default: "5s")
+      PROBE_TIMEOUT: "5s"
+
+      ## Maximum number of targets to trace concurrently (default: 10)
+      MAX_CONCURRENCY: 10
+
+      ## Delay between sending probes to avoid triggering IDS/rate limiting
+      ## Recommended: 50ms-200ms for production monitoring (default: "100ms")
+      NEXT_HOP_WAIT: "100ms"
+
+      ## Number of consecutive non-responses (*) before aborting a trace (default: 8)
+      MAX_UNREPLY: 8
+      
+      ## Enable geolocation lookups for hop IPs (default: true)
+      GEOIP_ENABLE: true

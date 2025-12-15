@@ -1,0 +1,533 @@
+package tracer
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	gomtr "github.com/smuzoey/go-mtr"
+
+	"github.com/newrelic/nri-net-path/pkg/config"
+)
+
+// HopResult represents the metrics for a single hop in the network path.
+type HopResult struct {
+	// HopNumber is the position in the path (1-indexed).
+	HopNumber int `json:"hop_number"`
+
+	// IPAddress is the IP address of this hop.
+	IPAddress string `json:"ip_address"`
+
+	// Hostname is the resolved hostname (if available).
+	Hostname string `json:"hostname,omitempty"`
+
+	// Latency metrics in milliseconds.
+	AvgLatency  float64 `json:"avg_latency_ms"`
+	MinLatency  float64 `json:"min_latency_ms"`  // "best" in mtr
+	MaxLatency  float64 `json:"max_latency_ms"`  // "worst" in mtr
+	LastLatency float64 `json:"last_latency_ms"` // most recent probe RTT
+
+	// StdDev is the standard deviation of latency in milliseconds.
+	StdDev float64 `json:"stddev_ms"`
+
+	// Jitter is the variation in latency (stddev-based) in milliseconds.
+	Jitter float64 `json:"jitter_ms"`
+
+	// PacketLoss is the percentage of packets lost (0-100).
+	PacketLoss float64 `json:"packet_loss_pct"`
+
+	// ProbesSent is the number of probes sent to this hop.
+	ProbesSent int `json:"probes_sent"`
+
+	// ProbesReceived is the number of responses received from this hop.
+	ProbesReceived int `json:"probes_received"`
+
+	// IsDestination indicates if this is the final destination.
+	IsDestination bool `json:"is_destination"`
+
+	// IsTimeout indicates if all probes to this hop timed out.
+	IsTimeout bool `json:"is_timeout"`
+}
+
+// TraceResult represents the complete result of tracing a network path.
+type TraceResult struct {
+	// Target information.
+	TargetHost string `json:"target_host"`
+	TargetName string `json:"target_name"`
+	TargetIP   string `json:"target_ip"`
+
+	// Source information.
+	SourceIP   string `json:"source_ip"`
+	SourceHost string `json:"source_host,omitempty"`
+
+	// Protocol used for probing.
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port,omitempty"`
+
+	// Trace metadata.
+	StartTime time.Time `json:"start_time"`
+	EndTime   time.Time `json:"end_time"`
+	Duration  float64   `json:"duration_ms"`
+
+	// Hops contains the individual hop results.
+	Hops []HopResult `json:"hops"`
+
+	// Aggregated metrics.
+	TotalHops      int     `json:"total_hops"`
+	ReachableHops  int     `json:"reachable_hops"`
+	Reachable      bool    `json:"reachable"`
+	TraceCompleted bool    `json:"trace_completed"`
+	OverallLoss    float64 `json:"overall_packet_loss_pct"`
+	AvgLatency     float64 `json:"avg_latency_ms"`
+	MaxLatency     float64 `json:"max_latency_ms"`
+	MinLatency     float64 `json:"min_latency_ms"`
+	AvgJitter      float64 `json:"avg_jitter_ms"`
+	MaxJitter      float64 `json:"max_jitter_ms"`
+	MinJitter      float64 `json:"min_jitter_ms"`
+	PathChangeHash string  `json:"path_change_hash,omitempty"`
+
+	// Custom tags from configuration.
+	Tags map[string]string `json:"tags,omitempty"`
+
+	// Error if the trace failed.
+	Error string `json:"error,omitempty"`
+}
+
+// Tracer performs network path traces.
+type Tracer struct {
+	config  *config.Config
+	srcAddr string
+	mu      sync.RWMutex
+}
+
+// New creates a new Tracer instance.
+func New(cfg *config.Config) (*Tracer, error) {
+	return &Tracer{
+		config:  cfg,
+		srcAddr: getOutboundIP(),
+	}, nil
+}
+
+// getOutboundIP finds the preferred outbound IP address.
+// Returns the IP address as a string, or "0.0.0.0" if it cannot be determined to populate sourceIp
+func getOutboundIP() string {
+	ip := gomtr.GetOutbondIP()
+	if ip != "" {
+		return ip
+	}
+
+	// Fallback method (if host has multiple IPs, this selects the IP that would make outbound connections to 8.8.8.8))
+	conn, err := net.Dial("udp", "8.8.8.8:80")
+	if err != nil {
+		return "0.0.0.0"
+	}
+	defer conn.Close()
+
+	localAddr := conn.LocalAddr().(*net.UDPAddr)
+	return localAddr.IP.String()
+}
+
+// TraceTarget performs a trace to a single target.
+func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*TraceResult, error) {
+	startTime := time.Now()
+
+	result := &TraceResult{
+		TargetHost: target.Host,
+		TargetName: target.GetName(),
+		SourceIP:   t.srcAddr,
+		Protocol:   target.GetProtocol(),
+		Port:       target.Port,
+		StartTime:  startTime,
+		Tags:       target.Tags,
+		Hops:       make([]HopResult, 0),
+	}
+
+	// Resolve source hostname
+	if names, err := net.LookupAddr(t.srcAddr); err == nil && len(names) > 0 {
+		result.SourceHost = names[0]
+	}
+
+	// Resolve target IP
+	targetIP, err := resolveHost(target.Host)
+	if err != nil {
+		result.Error = fmt.Sprintf("failed to resolve target: %v", err)
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+	result.TargetIP = targetIP
+
+	// Configure the tracer
+	tracerConfig := gomtr.Config{
+		ICMP:        target.GetProtocol() == "icmp",
+		TCP:         target.GetProtocol() == "tcp",
+		UDP:         target.GetProtocol() == "udp",
+		MaxUnReply:  t.config.MaxUnreply,
+		NextHopWait: t.config.NextHopWait,
+	}
+
+	tracer, err := gomtr.NewTrace(tracerConfig)
+	if err != nil {
+		result.Error = fmt.Sprintf("failed to create tracer: %v", err)
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+
+	// Prepare trace configuration
+	trace, err := gomtr.GetTrace(&gomtr.Trace{
+		SrcAddr: t.srcAddr,
+		DstAddr: targetIP,
+		SrcPort: 65533,
+		DstPort: uint16(target.Port),
+		MaxTTL:  uint8(t.config.GetEffectiveMaxHops(target)),
+		Retry:   t.config.GetEffectiveRetries(target),
+	})
+	if err != nil {
+		result.Error = fmt.Sprintf("failed to prepare trace: %v", err)
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+
+	// Execute the trace - startTTL is the TTL value to start probing from
+	results, err := tracer.BatchTrace([]gomtr.Trace{*trace}, 1)
+	if err != nil {
+		result.Error = fmt.Sprintf("trace execution failed: %v", err)
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+
+	// Process results
+	if len(results) > 0 && results[0] != nil {
+		t.processTraceResult(result, results[0])
+	}
+
+	// Check for empty trace (likely permissions issue or network problem)
+	if len(result.Hops) == 0 && result.Error == "" {
+		result.Error = "trace returned no hops - possible causes: insufficient permissions (requires CAP_NET_RAW), firewall blocking outbound probes, or network interface issue"
+	}
+
+	result.EndTime = time.Now()
+	result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+
+	return result, nil
+}
+
+// processTraceResult converts go-mtr results to our format.
+func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceResult) {
+	if mtrResult == nil {
+		result.Error = "no trace result available"
+		return
+	}
+
+	// Aggregate probes by TTL (hop level)
+	// go-mtr returns multiple probe results per hop, we need to aggregate them
+	type hopData struct {
+		ip         string
+		latencies  []float64
+		packetLoss float32
+		reached    bool
+		probeCount int
+	}
+
+	hopsByTTL := make(map[uint8]*hopData)
+
+	for _, probe := range mtrResult.Res {
+		ttl := probe.TTL
+		if ttl == 0 {
+			continue // Skip invalid TTL
+		}
+
+		hd, exists := hopsByTTL[ttl]
+		if !exists {
+			hd = &hopData{}
+			hopsByTTL[ttl] = hd
+		}
+
+		hd.probeCount++
+
+		// Use the IP from this probe (take first non-empty one)
+		if hd.ip == "" && probe.SrcTTL != "" && probe.SrcTTL != "*" {
+			hd.ip = probe.SrcTTL
+		}
+
+		// Collect latency samples
+		if probe.Latency > 0 {
+			latencyMs := float64(probe.Latency) / float64(time.Millisecond)
+			hd.latencies = append(hd.latencies, latencyMs)
+		}
+
+		// Track packet loss (use max/last value)
+		if probe.PacketLoss > hd.packetLoss {
+			hd.packetLoss = probe.PacketLoss
+		}
+
+		// Track if destination was reached
+		if probe.Reached {
+			hd.reached = true
+		}
+	}
+
+	// Find the max TTL to determine hop count
+	var maxTTL uint8
+	for ttl := range hopsByTTL {
+		if ttl > maxTTL {
+			maxTTL = ttl
+		}
+	}
+
+	// Build hop results in order
+	var totalLatency, totalJitter float64
+	var latencyCount, jitterCount int
+	var maxLatency, minLatency float64 = 0, -1
+	var maxJitter, minJitter float64 = 0, -1
+	var totalProbes, totalReceived int
+	var lastValidLatency float64
+
+	for ttl := uint8(1); ttl <= maxTTL; ttl++ {
+		hd, exists := hopsByTTL[ttl]
+
+		hopResult := HopResult{
+			HopNumber:  int(ttl),
+			ProbesSent: mtrResult.Trace.Retry,
+		}
+
+		if !exists || hd.ip == "" {
+			// No response for this TTL
+			hopResult.IsTimeout = true
+			hopResult.IPAddress = "*"
+			hopResult.PacketLoss = 100.0
+		} else {
+			hopResult.IPAddress = hd.ip
+
+			// Try to resolve hostname
+			if names, err := net.LookupAddr(hd.ip); err == nil && len(names) > 0 {
+				hopResult.Hostname = names[0]
+			}
+
+			// Calculate latency stats from samples
+			if len(hd.latencies) > 0 {
+				var sum, min, max float64
+				min = hd.latencies[0]
+				max = hd.latencies[0]
+
+				for _, lat := range hd.latencies {
+					sum += lat
+					if lat < min {
+						min = lat
+					}
+					if lat > max {
+						max = lat
+					}
+				}
+
+				hopResult.AvgLatency = sum / float64(len(hd.latencies))
+				hopResult.MinLatency = min
+				hopResult.MaxLatency = max
+				hopResult.LastLatency = hd.latencies[len(hd.latencies)-1]
+
+				// Calculate standard deviation if we have multiple samples
+				if len(hd.latencies) > 1 {
+					var variance float64
+					for _, lat := range hd.latencies {
+						diff := lat - hopResult.AvgLatency
+						variance += diff * diff
+					}
+					hopResult.StdDev = variance / float64(len(hd.latencies)-1)
+				}
+
+				// Calculate jitter as difference from previous hop's avg latency
+				if lastValidLatency > 0 {
+					jitter := hopResult.AvgLatency - lastValidLatency
+					if jitter < 0 {
+						jitter = -jitter
+					}
+					hopResult.Jitter = jitter
+
+					if minJitter < 0 || jitter < minJitter {
+						minJitter = jitter
+					}
+					if jitter > maxJitter {
+						maxJitter = jitter
+					}
+					totalJitter += jitter
+					jitterCount++
+				}
+				lastValidLatency = hopResult.AvgLatency
+
+				// Update aggregate latency stats
+				totalLatency += hopResult.AvgLatency
+				latencyCount++
+
+				if minLatency < 0 || hopResult.AvgLatency < minLatency {
+					minLatency = hopResult.AvgLatency
+				}
+				if hopResult.AvgLatency > maxLatency {
+					maxLatency = hopResult.AvgLatency
+				}
+			}
+
+			// Packet loss
+			hopResult.PacketLoss = float64(hd.packetLoss * 100)
+			hopResult.ProbesReceived = len(hd.latencies)
+
+			totalProbes += hopResult.ProbesSent
+			totalReceived += hopResult.ProbesReceived
+
+			// Check if this is the destination
+			if hd.reached || hd.ip == result.TargetIP {
+				hopResult.IsDestination = true
+				result.Reachable = true
+			}
+		}
+
+		result.Hops = append(result.Hops, hopResult)
+	}
+
+	// Set aggregate metrics
+	result.TotalHops = len(result.Hops)
+	result.ReachableHops = latencyCount
+	result.TraceCompleted = mtrResult.Done
+	result.OverallLoss = float64(mtrResult.AvgPktLoss * 100)
+
+	if latencyCount > 0 {
+		result.AvgLatency = totalLatency / float64(latencyCount)
+		result.MaxLatency = maxLatency
+		result.MinLatency = minLatency
+	}
+
+	if jitterCount > 0 {
+		result.AvgJitter = totalJitter / float64(jitterCount)
+		result.MaxJitter = maxJitter
+		result.MinJitter = minJitter
+	}
+
+	// Generate path hash for change detection
+	result.PathChangeHash = generatePathHash(result.Hops)
+}
+
+// TraceAll performs traces to all enabled targets.
+func (t *Tracer) TraceAll(ctx context.Context) ([]*TraceResult, error) {
+	var enabledTargets []*config.Target
+	for i := range t.config.Targets {
+		if t.config.Targets[i].IsEnabled() {
+			enabledTargets = append(enabledTargets, &t.config.Targets[i])
+		}
+	}
+
+	if len(enabledTargets) == 0 {
+		return nil, fmt.Errorf("no enabled targets to trace")
+	}
+
+	results := make([]*TraceResult, len(enabledTargets))
+	var wg sync.WaitGroup
+	semaphore := make(chan struct{}, t.config.Concurrency)
+
+	for i, target := range enabledTargets {
+		wg.Add(1)
+		go func(idx int, tgt *config.Target) {
+			defer wg.Done()
+
+			select {
+			case <-ctx.Done():
+				results[idx] = &TraceResult{
+					TargetHost: tgt.Host,
+					TargetName: tgt.GetName(),
+					Error:      "context cancelled",
+					StartTime:  time.Now(),
+					EndTime:    time.Now(),
+				}
+				return
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			}
+
+			result, err := t.TraceTarget(ctx, tgt)
+			if err != nil {
+				result = &TraceResult{
+					TargetHost: tgt.Host,
+					TargetName: tgt.GetName(),
+					Error:      err.Error(),
+					StartTime:  time.Now(),
+					EndTime:    time.Now(),
+				}
+			}
+			results[idx] = result
+		}(i, target)
+	}
+
+	wg.Wait()
+	return results, nil
+}
+
+// resolveHost resolves a hostname to an IP address.
+func resolveHost(host string) (string, error) {
+	// Check if already an IP
+	if ip := net.ParseIP(host); ip != nil {
+		return host, nil
+	}
+
+	// Resolve hostname
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return "", fmt.Errorf("DNS resolution failed: %w", err)
+	}
+
+	// Prefer IPv4
+	for _, ip := range ips {
+		if ip4 := ip.To4(); ip4 != nil {
+			return ip4.String(), nil
+		}
+	}
+
+	// Fall back to first IP
+	if len(ips) > 0 {
+		return ips[0].String(), nil
+	}
+
+	return "", fmt.Errorf("no IP addresses found for host")
+}
+
+// generatePathHash creates a hash of the path for change detection.
+func generatePathHash(hops []HopResult) string {
+	if len(hops) == 0 {
+		return ""
+	}
+
+	// Create a simple hash based on IP sequence
+	var ips []string
+	for _, hop := range hops {
+		if hop.IPAddress != "" && !hop.IsTimeout {
+			ips = append(ips, hop.IPAddress)
+		}
+	}
+	return strings.Join(ips, ",")
+}
+
+// GetHopIPs extracts all non-timeout hop IPs from results for geolocation lookup.
+func GetHopIPs(results []*TraceResult) []string {
+	seen := make(map[string]bool)
+	var ips []string
+
+	for _, result := range results {
+		if result == nil {
+			continue
+		}
+
+		for _, hop := range result.Hops {
+			if !hop.IsTimeout && hop.IPAddress != "" && hop.IPAddress != "*" {
+				if !seen[hop.IPAddress] {
+					seen[hop.IPAddress] = true
+					ips = append(ips, hop.IPAddress)
+				}
+			}
+		}
+	}
+
+	return ips
+}

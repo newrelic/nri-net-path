@@ -1,0 +1,36 @@
+targets:
+  # Example: Monitor DNS resolver (ICMP)
+  - host: "8.8.8.8"
+    name: "Google DNS"
+    tags:
+      service: "dns"
+      provider: "google"
+  
+  # Example: Monitor a web server (TCP)
+  - host: "www.google.com"
+    name: "Google Web"
+    protocol: tcp
+    port: 443
+    tags:
+      service: "web"
+      provider: "google"
+  
+  # Example: Monitor Cloudflare DNS
+  - host: "1.1.1.1"
+    name: "Cloudflare DNS"
+    protocol: icmp
+    tags:
+      service: "dns"
+      provider: "cloudflare"
+
+  # Example: Target with custom settings
+  # - host: "api.example.com"
+  #   name: "Internal API"
+  #   protocol: tcp
+  #   port: 8443
+  #   max_hops: 15
+  #   retries: 5
+  #   enabled: true
+  #   tags:
+  #     service: "api"
+  #     criticality: "high"
