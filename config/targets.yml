@@ -5,7 +5,7 @@ targets:
     tags:
       service: "dns"
       provider: "google"
-  
+
   # Example: Monitor a web server (TCP)
   - host: "www.google.com"
     name: "Google Web"
@@ -14,7 +14,7 @@ targets:
     tags:
       service: "web"
       provider: "google"
-  
+
   # Example: Monitor Cloudflare DNS
   - host: "1.1.1.1"
     name: "Cloudflare DNS"
