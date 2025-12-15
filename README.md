@@ -18,7 +18,7 @@ This integration enables monitoring of network paths via [mtr](https://github.co
 
 ### System Requirements
 
-- **Operating System**: Linux (recommended), macOS
+- **Operating System**: Linux, macOS
 - **Privileges**: Raw socket capability (see [Deployment](#deployment))
 
 ### New Relic Requirements
