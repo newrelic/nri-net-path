@@ -1,10 +1,10 @@
-.PHONY: all build clean lint macos-arm macos-intel linux-arm linux-intel windows
+.PHONY: all build clean lint macos-arm macos-intel linux-arm linux-intel
 
 MAIN=cmd/main.go
 BIN=bin/
 OUT=nri-net-path
 
-all: macos-arm macos-intel linux-arm linux-intel windows
+all: macos-arm macos-intel linux-arm linux-intel
 
 macos-arm:
 	GOOS=darwin GOARCH=arm64 go build -o $(BIN)/macos-arm64/$(OUT) $(MAIN)
@@ -17,9 +17,6 @@ linux-arm:
 
 linux-intel:
 	GOOS=linux GOARCH=amd64 go build -o $(BIN)/linux-amd64/$(OUT) $(MAIN)
-
-windows:
-	GOOS=windows GOARCH=amd64 go build -o $(BIN)/windows-amd64/$(OUT).exe $(MAIN)
 
 clean:
 	rm -rf $(BIN)
