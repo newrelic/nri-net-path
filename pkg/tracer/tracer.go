@@ -159,6 +159,25 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 	}
 	result.TargetIP = targetIP
 
+	// TCP targets use our native TCP SYN traceroute (go-mtr's TCP path is a no-op).
+	if target.GetProtocol() == "tcp" {
+		hops, reachable, tcpErr := t.traceTCP(ctx, targetIP, target)
+		if tcpErr != nil {
+			result.Error = tcpErr.Error()
+		} else {
+			result.Hops = hops
+			result.Reachable = reachable
+			result.TraceCompleted = reachable
+			aggregateHops(result)
+		}
+		if len(result.Hops) == 0 && result.Error == "" {
+			result.Error = "TCP trace returned no hops - possible causes: insufficient permissions (requires CAP_NET_RAW), firewall blocking probes, or network issue"
+		}
+		result.EndTime = time.Now()
+		result.Duration = float64(result.EndTime.Sub(startTime).Milliseconds())
+		return result, nil
+	}
+
 	// Configure the tracer
 	tracerConfig := gomtr.Config{
 		ICMP:        target.GetProtocol() == "icmp",
@@ -281,13 +300,6 @@ func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceR
 	}
 
 	// Build hop results in order
-	var totalLatency, totalJitter float64
-	var latencyCount, jitterCount int
-	var maxLatency, minLatency float64 = 0, -1
-	var maxJitter, minJitter float64 = 0, -1
-	var totalProbes, totalReceived int
-	var lastValidLatency float64
-
 	for ttl := uint8(1); ttl <= maxTTL; ttl++ {
 		hd, exists := hopsByTTL[ttl]
 
@@ -340,43 +352,11 @@ func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceR
 					hopResult.StdDev = variance / float64(len(hd.latencies)-1)
 				}
 
-				// Calculate jitter as difference from previous hop's avg latency
-				if lastValidLatency > 0 {
-					jitter := hopResult.AvgLatency - lastValidLatency
-					if jitter < 0 {
-						jitter = -jitter
-					}
-					hopResult.Jitter = jitter
-
-					if minJitter < 0 || jitter < minJitter {
-						minJitter = jitter
-					}
-					if jitter > maxJitter {
-						maxJitter = jitter
-					}
-					totalJitter += jitter
-					jitterCount++
-				}
-				lastValidLatency = hopResult.AvgLatency
-
-				// Update aggregate latency stats
-				totalLatency += hopResult.AvgLatency
-				latencyCount++
-
-				if minLatency < 0 || hopResult.AvgLatency < minLatency {
-					minLatency = hopResult.AvgLatency
-				}
-				if hopResult.AvgLatency > maxLatency {
-					maxLatency = hopResult.AvgLatency
-				}
 			}
 
 			// Packet loss
 			hopResult.PacketLoss = float64(hd.packetLoss * 100)
 			hopResult.ProbesReceived = len(hd.latencies)
-
-			totalProbes += hopResult.ProbesSent
-			totalReceived += hopResult.ProbesReceived
 
 			// Check if this is the destination
 			if hd.reached || hd.ip == result.TargetIP {
@@ -388,11 +368,75 @@ func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceR
 		result.Hops = append(result.Hops, hopResult)
 	}
 
-	// Set aggregate metrics
+	// Compute all aggregate metrics (per-hop jitter, latency stats, path hash).
+	result.TraceCompleted = mtrResult.Done
+	aggregateHops(result)
+	// Override overall loss with go-mtr's aggregated value (more accurate than
+	// computing from individual hop data).
+	result.OverallLoss = float64(mtrResult.AvgPktLoss * 100)
+}
+
+// aggregateHops computes per-hop inter-hop jitter and all aggregate path metrics
+// (TotalHops, ReachableHops, OverallLoss, latency/jitter stats, PathChangeHash)
+// from result.Hops. It is called by both the go-mtr path and the native TCP path
+// so the computation is not duplicated.
+//
+// For the go-mtr path, OverallLoss is subsequently overridden with the value
+// provided by go-mtr's own aggregator (which is more accurate).
+func aggregateHops(result *TraceResult) {
+	var totalLatency, totalJitter float64
+	var latencyCount, jitterCount int
+	var maxLatency, minLatency float64 = 0, -1
+	var maxJitter, minJitter float64 = 0, -1
+	var totalProbes, totalReceived int
+	var lastValidLatency float64
+
+	for i := range result.Hops {
+		hop := &result.Hops[i]
+		totalProbes += hop.ProbesSent
+		totalReceived += hop.ProbesReceived
+
+		if hop.IsTimeout || hop.AvgLatency == 0 {
+			continue
+		}
+
+		// Inter-hop jitter: absolute delta between this hop's average latency
+		// and the previous responding hop's average latency.
+		if lastValidLatency > 0 {
+			jitter := hop.AvgLatency - lastValidLatency
+			if jitter < 0 {
+				jitter = -jitter
+			}
+			hop.Jitter = jitter
+
+			if minJitter < 0 || jitter < minJitter {
+				minJitter = jitter
+			}
+			if jitter > maxJitter {
+				maxJitter = jitter
+			}
+			totalJitter += jitter
+			jitterCount++
+		}
+		lastValidLatency = hop.AvgLatency
+
+		totalLatency += hop.AvgLatency
+		latencyCount++
+
+		if minLatency < 0 || hop.AvgLatency < minLatency {
+			minLatency = hop.AvgLatency
+		}
+		if hop.AvgLatency > maxLatency {
+			maxLatency = hop.AvgLatency
+		}
+	}
+
 	result.TotalHops = len(result.Hops)
 	result.ReachableHops = latencyCount
-	result.TraceCompleted = mtrResult.Done
-	result.OverallLoss = float64(mtrResult.AvgPktLoss * 100)
+
+	if totalProbes > 0 {
+		result.OverallLoss = float64(totalProbes-totalReceived) / float64(totalProbes) * 100.0
+	}
 
 	if latencyCount > 0 {
 		result.AvgLatency = totalLatency / float64(latencyCount)
@@ -406,7 +450,6 @@ func (t *Tracer) processTraceResult(result *TraceResult, mtrResult *gomtr.TraceR
 		result.MinJitter = minJitter
 	}
 
-	// Generate path hash for change detection
 	result.PathChangeHash = generatePathHash(result.Hops)
 }
 

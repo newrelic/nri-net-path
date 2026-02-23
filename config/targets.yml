@@ -1,27 +1,28 @@
 targets:
-  # Example: Monitor DNS resolver (ICMP)
-  - host: "8.8.8.8"
-    name: "Google DNS"
-    tags:
-      service: "dns"
-      provider: "google"
-
-  # Example: Monitor a web server (TCP)
+  # Example: Monitor a web server (via TCP)
   - host: "www.google.com"
-    name: "Google Web"
+    name: "Google"
     protocol: tcp
     port: 443
     tags:
-      service: "web"
       provider: "google"
 
-  # Example: Monitor Cloudflare DNS
+  # Example: Monitor Cloudflare DNS (via UDP)
   - host: "1.1.1.1"
     name: "Cloudflare DNS"
-    protocol: icmp
+    protocol: udp
+    port: 53
     tags:
-      service: "dns"
       provider: "cloudflare"
+
+  # Example: Monitor Wikipedia (via ICMP)
+  - host: "www.wikipedia.org"
+    name: "Wikipedia"
+    protocol: icmp
+    max_hops: 20
+    retries: 5
+    tags:
+      provider: "wikipedia"
 
   # Example: Target with custom settings
   # - host: "api.example.com"
