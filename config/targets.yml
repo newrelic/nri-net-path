@@ -6,7 +6,7 @@ targets:
     port: 443
     tags:
       provider: "google"
-  
+
   # Example: Monitor Cloudflare DNS (via UDP)
   - host: "1.1.1.1"
     name: "Cloudflare DNS"
