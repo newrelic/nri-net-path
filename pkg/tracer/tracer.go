@@ -195,13 +195,15 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 		return result, nil
 	}
 
+	maxTTL := t.config.GetEffectiveMaxHops(target)
+
 	// Prepare trace configuration
 	trace, err := gomtr.GetTrace(&gomtr.Trace{
 		SrcAddr: t.srcAddr,
 		DstAddr: targetIP,
 		SrcPort: 65533,
 		DstPort: uint16(target.Port),
-		MaxTTL:  uint8(t.config.GetEffectiveMaxHops(target)),
+		MaxTTL:  maxTTL,
 		Retry:   t.config.GetEffectiveRetries(target),
 	})
 	if err != nil {

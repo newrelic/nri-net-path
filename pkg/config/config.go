@@ -175,12 +175,19 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// GetEffectiveMaxHops returns the max hops for a target, falling back to global.
-func (c *Config) GetEffectiveMaxHops(target *Target) int {
+// GetEffectiveMaxHops returns the max hops for a target, clamped to [1, 255].
+func (c *Config) GetEffectiveMaxHops(target *Target) uint8 {
+	v := c.MaxHops
 	if target.MaxHops > 0 {
-		return target.MaxHops
+		v = target.MaxHops
 	}
-	return c.MaxHops
+	if v < 1 {
+		return 1
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
 }
 
 // GetEffectiveRetries returns the retries for a target, falling back to global.
