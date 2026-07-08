@@ -90,18 +90,12 @@ func (tc *tcpTracer) nextSeq() uint32 {
 // It is a method on *Tracer so it has access to the global configuration.
 func (tr *Tracer) traceTCP(ctx context.Context, targetIP string, target *config.Target) ([]HopResult, bool, error) {
 	maxHops := tr.config.GetEffectiveMaxHops(target)
-	if maxHops < 1 {
-		maxHops = 1
-	}
-	if maxHops > 255 {
-		maxHops = 255
-	}
 	retries := tr.config.GetEffectiveRetries(target)
 
 	tc := newTCPTracer(
 		tr.srcAddr,
 		uint16(target.Port),
-		maxHops,
+		int(maxHops),
 		retries,
 		tr.config.Timeout,
 		tr.config.NextHopWait,
@@ -144,12 +138,12 @@ func (tr *Tracer) traceTCP(ctx context.Context, targetIP string, target *config.
 	reachable := false
 	dstAddr := &net.IPAddr{IP: dstIP}
 
-	for ttl := 1; ttl <= maxHops; ttl++ {
+	for ttl := uint8(1); ttl <= maxHops; ttl++ {
 		if ctx.Err() != nil {
 			break
 		}
 
-		if err := pcTCP.SetTTL(ttl); err != nil {
+		if err := pcTCP.SetTTL(int(ttl)); err != nil {
 			return hops, reachable, fmt.Errorf("set TTL %d: %w", ttl, err)
 		}
 
@@ -158,7 +152,7 @@ func (tr *Tracer) traceTCP(ctx context.Context, targetIP string, target *config.
 		for r := 0; r < retries; r++ {
 			seq := tc.nextSeq()
 			probeSeqs[r] = seq
-			tc.pending.Store(seq, pendingProbe{ttl: uint8(ttl), sentAt: time.Now()})
+			tc.pending.Store(seq, pendingProbe{ttl: ttl, sentAt: time.Now()})
 
 			pkt := buildSYNPacket(srcIP, dstIP, tc.srcPort, tc.dstPort, seq)
 			if _, writeErr := pcTCP.WriteTo(pkt, nil, dstAddr); writeErr != nil {
@@ -180,7 +174,7 @@ func (tr *Tracer) traceTCP(ctx context.Context, targetIP string, target *config.
 		}
 
 		// Build HopResult from the collected responses.
-		hop := buildHopResult(ttl, retries, collectedBySeq, targetIP)
+		hop := buildHopResult(int(ttl), retries, collectedBySeq, targetIP)
 		hops = append(hops, hop)
 
 		if hop.IsDestination {
