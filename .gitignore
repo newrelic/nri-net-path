@@ -5,4 +5,5 @@ bin
 dist/
 __tools/
 *.local.*
-.github/copilot-instructions.md
+CLAUDE.md
+.codegraph/
