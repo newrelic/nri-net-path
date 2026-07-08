@@ -90,6 +90,12 @@ func (tc *tcpTracer) nextSeq() uint32 {
 // It is a method on *Tracer so it has access to the global configuration.
 func (tr *Tracer) traceTCP(ctx context.Context, targetIP string, target *config.Target) ([]HopResult, bool, error) {
 	maxHops := tr.config.GetEffectiveMaxHops(target)
+	if maxHops < 1 {
+		maxHops = 1
+	}
+	if maxHops > 255 {
+		maxHops = 255
+	}
 	retries := tr.config.GetEffectiveRetries(target)
 
 	tc := newTCPTracer(

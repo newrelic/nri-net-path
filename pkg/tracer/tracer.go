@@ -198,7 +198,8 @@ func (t *Tracer) TraceTarget(ctx context.Context, target *config.Target) (*Trace
 	maxHops := t.config.GetEffectiveMaxHops(target)
 	if maxHops < 1 {
 		maxHops = 1
-	} else if maxHops > 255 {
+	}
+	if maxHops > 255 {
 		maxHops = 255
 	}
 
